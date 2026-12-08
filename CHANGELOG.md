@@ -4,6 +4,17 @@ User-facing changes and upgrade notes for DinyD.
 
 For a project with `.dinyd-version`, `dinyd init --version <version>` selects the release and regenerates its selected host bindings. `dinyd update` upgrades the installed executable while preserving the project pin.
 
+## Unreleased
+
+### Changed
+
+- `dinyd init` no longer copies guard code into OpenCode and Pi projects. The `@undervoke/dinyd` npm package now carries both adapters, which run the package's own binary, and init lists it in `.opencode/opencode.json` (`plugin`, or `plugins` when the file already uses it) and `.pi/settings.json` (`packages`): at the pinned version, or as `../node_modules/@undervoke/dinyd` under a `package.json` pin. OpenCode and Pi no longer need `dinyd` on PATH.
+
+### Upgrade notes
+
+- Re-run init after upgrading: it replaces `.opencode/plugins/dinyd-guard.ts` and `.pi/extensions/dinyd-guard.ts` with the package reference. Each host installs the package on first start and runs no guard until that install succeeds.
+- Init edits `.opencode/opencode.json`, or `.opencode/opencode.jsonc` when only that exists, and refuses one that is not plain JSON while OpenCode is selected.
+
 ## 0.7.1
 
 ### Changed

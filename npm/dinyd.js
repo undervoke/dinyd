@@ -1,19 +1,12 @@
 #!/usr/bin/env node
-"use strict";
+import { spawnSync } from "node:child_process";
+import { executable } from "./binary.js";
 
-// npm installs only the optional dependency whose os/cpu match this machine.
-const { spawnSync } = require("node:child_process");
-const path = require("node:path");
-
-const platform = `${process.platform}-${process.arch}`;
 let exe;
 try {
-  const manifest = require.resolve(`@undervoke/dinyd-${platform}/package.json`);
-  exe = path.join(path.dirname(manifest), process.platform === "win32" ? "dinyd.exe" : "dinyd");
-} catch {
-  console.error(
-    `dinyd: no prebuilt binary for ${platform}; @undervoke/dinyd-${platform} is not installed`,
-  );
+  exe = executable();
+} catch (error) {
+  console.error(`dinyd: ${error.message}`);
   process.exit(1);
 }
 

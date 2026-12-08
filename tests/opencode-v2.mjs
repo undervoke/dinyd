@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-// Load the shipped adapter without installing an SDK or changing its tool bridge.
-const source = readFileSync(new URL("../templates/opencode-dinyd-guard.ts", import.meta.url));
-const { default: adapter } = await import(`data:text/javascript;base64,${source.toString("base64")}`);
-const root = process.argv[2];
+const [root, binary, scratch] = process.argv.slice(2);
+
+// Lay out the shipped scripts as an installed package beside its platform
+// package, so the adapter finds its binary as it does in a host, without an SDK.
+const scope = path.join(scratch, "node_modules", "@undervoke");
+const platform = `dinyd-${process.platform}-${process.arch}`;
+mkdirSync(path.join(scope, "dinyd"), { recursive: true });
+mkdirSync(path.join(scope, platform));
+writeFileSync(path.join(scope, "dinyd", "package.json"), JSON.stringify({ type: "module" }));
+writeFileSync(path.join(scope, platform, "package.json"), "{}");
+copyFileSync(binary, path.join(scope, platform, path.basename(binary)));
+cpSync(fileURLToPath(new URL("../npm/", import.meta.url)), path.join(scope, "dinyd"), { recursive: true });
+const { default: adapter } = await import(pathToFileURL(path.join(scope, "dinyd", "opencode.js")).href);
 
 for (const duplicateExists of [false, true]) {
   test(`nested session with duplicate directory ${duplicateExists ? "present" : "absent"}`, async () => {

@@ -65,7 +65,7 @@ impl Project {
     }
 }
 
-// JSON merge fallback erased settings; retire when init no longer merges shared hook files.
+// JSON merge fallback erased settings; retire when init no longer merges shared host settings.
 #[test]
 #[cfg_attr(
     windows,
@@ -93,23 +93,30 @@ fn shared_hook_settings_survive_init() {
         &json!({"permissions":{"allow":["Read"]}, "hooks":{"PreToolUse":[custom, empty]}})
             .to_string(),
     );
-    assert!(project.init("claude-code").status.success());
+    let opencode = json!({"model":"m", "plugin":["other@1.0.0"]});
+    let pi = json!({"packages":["npm:other@1.0.0"], "theme":"dark"});
+    project.write(".opencode/opencode.json", &opencode.to_string());
+    project.write(".pi/settings.json", &pi.to_string());
+    let read = |path: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(project.path().join(path)).unwrap()).unwrap()
+    };
+    assert!(project.init("claude-code,opencode,pi").status.success());
     assert!(project.init("none").status.success());
-    let kept: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(project.path().join(path)).unwrap()).unwrap();
     assert_eq!(
-        kept,
+        read(path),
         json!({"permissions":{"allow":["Read"]}, "hooks":{"PreToolUse":[custom, empty]}})
     );
+    assert_eq!(read(".opencode/opencode.json"), opencode);
+    assert_eq!(read(".pi/settings.json"), pi);
 }
 
 // Late plugin discovery overwrote a foreign file after pinning; retire with owned-plugin setup.
 #[test]
 fn foreign_plugin_conflict_precedes_project_writes() {
     let project = Project::new();
-    let path = ".pi/extensions/dinyd-guard.ts";
+    let path = ".kilo/plugin/dinyd-guard.ts";
     project.write(path, "export default function mine() {}\n");
-    assert!(!project.init("claude-code,pi").status.success());
+    assert!(!project.init("claude-code,kilo").status.success());
     assert!(!project.path().join(".dinyd-version").exists());
     assert!(!project.path().join(".claude/settings.json").exists());
     assert_eq!(
@@ -134,7 +141,7 @@ fn package_json_pin_replaces_path_bindings_and_pin_file() {
         &json!({"devDependencies":{"@undervoke/dinyd": env!("CARGO_PKG_VERSION")}}).to_string(),
     );
     project.write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
-    let output = project.init("claude-code,pi");
+    let output = project.init("claude-code");
     assert!(
         output.status.success(),
         "{}",
@@ -147,7 +154,4 @@ fn package_json_pin_replaces_path_bindings_and_pin_file() {
         settings,
         json!({"hooks":{"PreToolUse":[{"matcher":"Edit|Write|MultiEdit", "hooks":[{"type":"command", "command":"pnpm exec dinyd guard --host claude-code"}]}]}})
     );
-    let plugin =
-        std::fs::read_to_string(project.path().join(".pi/extensions/dinyd-guard.ts")).unwrap();
-    assert!(plugin.contains(r#"const DINYD = ["pnpm","exec","dinyd"];"#));
 }

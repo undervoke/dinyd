@@ -5,7 +5,7 @@
 //! hosts to configure, preflights every managed setting, then writes the pin
 //! file and the DinyD-owned entries. It never touches entries it does not own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, IsTerminal};
 use std::path::Path;
 
@@ -23,13 +23,16 @@ const HOST_LABELS: [&str; 6] = [
     "Kilo Code",
 ];
 
-/// Marks a plugin file as DinyD-owned. Every adapter template carries it.
+/// Marks a plugin file as DinyD-owned. The Kilo template carries it, as did
+/// the OpenCode and Pi adapters earlier releases copied into projects.
 const MANAGED_MARKER: &str = "dinyd-guard: managed by";
 /// npm package whose dependency in the Git root's package.json replaces
-/// `.dinyd-version` as the project's version pin.
+/// `.dinyd-version` as the project's version pin. It also carries the
+/// OpenCode and Pi adapters that reference hosts load.
 pub const NPM_PACKAGE: &str = "@undervoke/dinyd";
-/// Launcher line in every plugin template; init rewrites it per project.
+/// Launcher line in the Kilo template; init rewrites it per project.
 const TEMPLATE_LAUNCHER: &str = r#"const DINYD = ["dinyd"];"#;
+const KILO_PLUGIN: &str = ".kilo/plugin/dinyd-guard.ts";
 
 /// How host bindings start the guard: `dinyd` on PATH, or the project's
 /// package manager running its installed package.
@@ -110,24 +113,17 @@ pub fn init(version: Option<&str>, hosts: Option<&str>) -> Result<(), Error> {
     let selected = select_version(version, pinned.as_deref())?;
 
     // Preflight before any selection default or write: the selected runtime
-    // must be cached, every managed JSON setting must parse as plain JSON
-    // with a hook structure init understands, and every plugin path must be
-    // classifiable without mistaking a read failure for absence.
-    let json = preflight_json(&root)?;
-    let plugins = preflight_plugins(&root)?;
+    // must be cached, every hook setting and each selected reference host's
+    // setting must parse as plain JSON with a structure init understands, and
+    // every plugin path must be classifiable without mistaking a read failure
+    // for absence.
+    let preflight = preflight(&root)?;
     let wanted: BTreeSet<&'static str> = match hosts {
         Some(spec) => parse_hosts(spec)?,
-        None if interactive() => prompt_hosts(&json, &plugins)?,
-        None => existing_hosts(&json, &plugins),
+        None if interactive() => prompt_hosts(&preflight)?,
+        None => existing_hosts(&preflight),
     };
-    for slug in ["opencode", "pi", "kilo"] {
-        if wanted.contains(slug) && plugins.state(slug) == PluginState::Unmanaged {
-            return Err(Error::Refused(format!(
-                "{}: not managed by dinyd; move it aside before init",
-                host_path(slug)
-            )));
-        }
-    }
+    refuse_selected(&root, &preflight, &wanted, launcher)?;
     if !npm {
         crate::download::fetch_release(
             &crate::download::parse_version(&selected)?,
@@ -136,36 +132,67 @@ pub fn init(version: Option<&str>, hosts: Option<&str>) -> Result<(), Error> {
     }
 
     let pin_status = converge_pin(&root, npm, pinned.as_deref(), &selected)?;
-
-    let mut report: Vec<(String, String, String)> = Vec::new();
-    report.push(("pin".to_string(), PIN_FILE.to_string(), pin_status));
-    for slug in HOST_SLUGS {
-        let selected_host = wanted.contains(slug);
-        let status = if is_json_host(slug) {
-            sync_json_host(&root, &json, slug, selected_host, launcher)?
-        } else {
-            sync_plugin_host(&root, &plugins, slug, selected_host, launcher)?
-        };
-        report.push((slug.to_string(), host_path(slug).to_string(), status));
-    }
+    let binding = Binding {
+        launcher,
+        version: &selected,
+    };
+    let mut report = vec![(PIN_FILE.to_string(), pin_status)];
+    report.extend(converge_hosts(&root, &preflight, &wanted, &binding)?);
 
     println!("dinyd init {selected}");
-    for (_, path, status) in &report {
+    for (path, status) in &report {
         println!("{path}: {status}");
     }
-    if npm {
-        println!(
-            "Hosts run `{}`; install the project's dependencies in each clone.",
-            launcher.command()
-        );
-    } else {
-        println!("PATH: hosts must resolve `dinyd` on PATH; re-run init after moving the binary.");
+    print_next_steps(&wanted, &binding);
+    Ok(())
+}
+
+/// Refuse a selected host init cannot set up, before anything is written.
+fn refuse_selected(
+    root: &Path,
+    preflight: &Preflight,
+    wanted: &BTreeSet<&'static str>,
+    launcher: Launcher,
+) -> Result<(), Error> {
+    if wanted.contains("kilo") && preflight.kilo == PluginState::Unmanaged {
+        return Err(Error::Refused(format!(
+            "{KILO_PLUGIN}: not managed by dinyd; move it aside before init"
+        )));
     }
-    println!("Hosts read settings when a session starts; open a new session to activate them.");
-    if wanted.contains("codex") {
-        println!("Codex: trust the project hooks in /hooks before they run.");
+    if let Some(reason) = wanted
+        .iter()
+        .find_map(|slug| preflight.settings.get(slug)?.unreadable.clone())
+    {
+        return Err(Error::Read(reason));
+    }
+    if launcher != Launcher::Path && wanted.iter().any(|slug| package_list(slug).is_some()) {
+        check_installed(root, launcher)?;
     }
     Ok(())
+}
+
+/// Under a package.json pin the reference hosts load the installed package,
+/// so init must run as that package's runtime. A newer `dinyd` on PATH would
+/// otherwise replace working adapters with a reference to an installed
+/// release that has none, leaving those hosts unguarded. Delete when init no
+/// longer writes a `node_modules` reference.
+fn check_installed(root: &Path, launcher: Launcher) -> Result<(), Error> {
+    let rel = format!("node_modules/{NPM_PACKAGE}");
+    let running = env!("CARGO_PKG_VERSION");
+    let installed = std::fs::read_to_string(root.join(&rel).join("package.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|manifest| manifest["version"].as_str().map(str::to_string));
+    let run = launcher.command();
+    match installed {
+        Some(version) if version == running => Ok(()),
+        Some(version) => Err(Error::Refused(format!(
+            "{rel} is {version} but this dinyd is {running}; run `{run} init`"
+        ))),
+        None => Err(Error::Refused(format!(
+            "{rel}: not installed; install the project's dependencies, then run `{run} init`"
+        ))),
+    }
 }
 
 /// The version init sets up: the exact `--version` the dispatcher already
@@ -213,6 +240,68 @@ fn converge_pin(
     } else {
         format!("updated {selected}")
     })
+}
+
+/// Converge every host's binding; returns one report row per path.
+fn converge_hosts(
+    root: &Path,
+    preflight: &Preflight,
+    wanted: &BTreeSet<&'static str>,
+    binding: &Binding,
+) -> Result<Vec<(String, String)>, Error> {
+    let mut report = Vec::new();
+    for slug in HOST_SLUGS {
+        let selected = wanted.contains(slug);
+        if slug == "kilo" {
+            let status = sync_plugin_host(root, preflight.kilo, selected, binding.launcher)?;
+            report.push((KILO_PLUGIN.to_string(), status));
+            continue;
+        }
+        let setting = &preflight.settings[slug];
+        let status = sync_setting(root, preflight, slug, selected, binding)?;
+        report.push((setting.rel.to_string(), status));
+        // The package reference replaces the adapter earlier releases copied.
+        if let Some(rel) = setting.legacy {
+            std::fs::remove_file(root.join(rel)).map_err(|e| Error::Read(format!("{rel}: {e}")))?;
+            report.push((rel.to_string(), "removed".to_string()));
+        }
+    }
+    Ok(report)
+}
+
+/// Tell the user what the selected hosts still need before the guard runs.
+fn print_next_steps(wanted: &BTreeSet<&'static str>, binding: &Binding) {
+    let npm = binding.launcher != Launcher::Path;
+    let commands = wanted.iter().any(|slug| package_list(slug).is_none());
+    match (npm, commands) {
+        (true, true) => println!(
+            "Hosts run `{}`; install the project's dependencies in each clone.",
+            binding.launcher.command()
+        ),
+        (true, false) => println!("Install the project's dependencies in each clone."),
+        (false, true) => {
+            println!(
+                "PATH: hosts must resolve `dinyd` on PATH; re-run init after moving the binary."
+            )
+        }
+        (false, false) => {}
+    }
+    let fetching: Vec<&str> = wanted
+        .iter()
+        .filter(|slug| package_list(slug).is_some())
+        .map(|slug| host_label(slug))
+        .collect();
+    if !npm && !fetching.is_empty() {
+        println!(
+            "{}: installs {NPM_PACKAGE}@{} on first start; the guard stays inactive until that install succeeds.",
+            fetching.join(", "),
+            binding.version
+        );
+    }
+    println!("Hosts read settings when a session starts; open a new session to activate them.");
+    if wanted.contains("codex") {
+        println!("Codex: trust the project hooks in /hooks before they run.");
+    }
 }
 
 fn interactive() -> bool {
@@ -276,11 +365,8 @@ fn parse_hosts(spec: &str) -> Result<BTreeSet<&'static str>, Error> {
 }
 
 /// Ask which hosts to configure; existing DinyD registrations are preselected.
-fn prompt_hosts(
-    json: &Preflight,
-    plugins: &PluginPreflight,
-) -> Result<BTreeSet<&'static str>, Error> {
-    let defaults = existing_hosts(json, plugins);
+fn prompt_hosts(preflight: &Preflight) -> Result<BTreeSet<&'static str>, Error> {
+    let defaults = existing_hosts(preflight);
     eprintln!("Configure agent hosts (existing DinyD registrations are preselected):");
     for (index, slug) in HOST_SLUGS.iter().enumerate() {
         let mark = if defaults.contains(slug) { "x" } else { " " };
@@ -300,13 +386,18 @@ fn prompt_hosts(
 }
 
 /// Hosts that already carry a DinyD registration, from preflight state.
-fn existing_hosts(json: &Preflight, plugins: &PluginPreflight) -> BTreeSet<&'static str> {
+fn existing_hosts(preflight: &Preflight) -> BTreeSet<&'static str> {
     let mut set = BTreeSet::new();
     for slug in HOST_SLUGS {
-        let owned = if is_json_host(slug) {
-            preflight_value(json, slug).is_some_and(|value| has_dinyd_registration(slug, value))
+        let owned = if slug == "kilo" {
+            preflight.kilo == PluginState::Managed
         } else {
-            plugins.state(slug) == PluginState::Managed
+            let setting = &preflight.settings[slug];
+            setting.legacy.is_some()
+                || setting
+                    .value
+                    .as_ref()
+                    .is_some_and(|value| has_dinyd_registration(slug, value))
         };
         if owned {
             set.insert(slug);
@@ -315,27 +406,110 @@ fn existing_hosts(json: &Preflight, plugins: &PluginPreflight) -> BTreeSet<&'sta
     set
 }
 
-fn is_json_host(slug: &str) -> bool {
-    matches!(slug, "claude-code" | "codex" | "cursor")
-}
-
-fn host_path(slug: &str) -> &str {
+/// Settings file for every host except Kilo, relative to the Git root.
+fn setting_path(root: &Path, slug: &str) -> &'static str {
     match slug {
         "claude-code" => ".claude/settings.json",
         "codex" => ".codex/hooks.json",
         "cursor" => ".cursor/hooks.json",
-        "opencode" => ".opencode/plugins/dinyd-guard.ts",
-        "pi" => ".pi/extensions/dinyd-guard.ts",
-        "kilo" => ".kilo/plugin/dinyd-guard.ts",
-        _ => unreachable!("unknown host slug"),
+        "opencode" => {
+            if !root.join(".opencode/opencode.json").exists()
+                && root.join(".opencode/opencode.jsonc").exists()
+            {
+                ".opencode/opencode.jsonc"
+            } else {
+                ".opencode/opencode.json"
+            }
+        }
+        "pi" => ".pi/settings.json",
+        _ => unreachable!("kilo has no settings file"),
     }
+}
+
+/// How a reference host lists the npm package in its settings.
+struct PackageList {
+    /// Settings keys that hold the list. Init writes to the first one the
+    /// document already has, else the last.
+    keys: &'static [&'static str],
+    /// Field naming the package in an object entry.
+    field: &'static str,
+    /// Prefix of a registry spec.
+    scheme: &'static str,
+    /// Adapter file earlier releases copied instead.
+    legacy: &'static str,
+}
+
+impl PackageList {
+    fn write_key(&self, document: &serde_json::Map<String, serde_json::Value>) -> &'static str {
+        let fallback = self.keys[self.keys.len() - 1];
+        self.keys
+            .iter()
+            .copied()
+            .find(|key| document.contains_key(*key))
+            .unwrap_or(fallback)
+    }
+}
+
+/// The package list of a host whose settings name the npm package; `None`
+/// for hosts that run a hook command or a generated file.
+fn package_list(slug: &str) -> Option<PackageList> {
+    match slug {
+        "opencode" => Some(PackageList {
+            // v2 reads both keys; v1 reads only `plugin` and rejects a
+            // document holding `plugins`, which is therefore already v2-only.
+            keys: &["plugins", "plugin"],
+            field: "package",
+            scheme: "",
+            legacy: ".opencode/plugins/dinyd-guard.ts",
+        }),
+        "pi" => Some(PackageList {
+            keys: &["packages"],
+            field: "source",
+            scheme: "npm:",
+            legacy: ".pi/extensions/dinyd-guard.ts",
+        }),
+        _ => None,
+    }
+}
+
+/// What a selected host's binding runs.
+struct Binding<'a> {
+    launcher: Launcher,
+    version: &'a str,
+}
+
+/// The package entry for a reference host. Under a package.json pin it is the
+/// installed copy, so the package manager stays the only version source;
+/// relative paths resolve from the settings file's directory.
+fn package_reference(packages: &PackageList, binding: &Binding) -> String {
+    if binding.launcher != Launcher::Path {
+        return format!("../node_modules/{NPM_PACKAGE}");
+    }
+    format!("{}{NPM_PACKAGE}@{}", packages.scheme, binding.version)
+}
+
+/// A package entry, bare, as an object, or as an OpenCode v1 `[spec, options]`
+/// tuple, is DinyD-owned when it names the package by registry spec or
+/// installed path, so a version or launcher change replaces it.
+fn is_dinyd_reference(packages: &PackageList, entry: &serde_json::Value) -> bool {
+    let named = entry
+        .get(packages.field)
+        .or_else(|| entry.get(0))
+        .unwrap_or(entry);
+    let Some(spec) = named.as_str() else {
+        return false;
+    };
+    let spec = spec.strip_prefix(packages.scheme).unwrap_or(spec);
+    spec == NPM_PACKAGE
+        || spec.starts_with(&format!("{NPM_PACKAGE}@"))
+        || spec.ends_with(&format!("/node_modules/{NPM_PACKAGE}"))
 }
 
 fn host_event(slug: &str) -> &str {
     match slug {
         "claude-code" | "codex" => "PreToolUse",
         "cursor" => "preToolUse",
-        _ => unreachable!("plugin host has no hook event"),
+        _ => unreachable!("only hook hosts have an event"),
     }
 }
 
@@ -344,7 +518,7 @@ fn host_matcher(slug: &str) -> &str {
         "claude-code" => "Edit|Write|MultiEdit",
         "codex" => "apply_patch",
         "cursor" => "Write|Edit|Delete",
-        _ => unreachable!("plugin host has no matcher"),
+        _ => unreachable!("only hook hosts have a matcher"),
     }
 }
 
@@ -352,56 +526,109 @@ fn guard_command(slug: &str, launcher: Launcher) -> String {
     format!("{} guard --host {slug}", launcher.command())
 }
 
-fn plugin_template(slug: &str, launcher: Launcher) -> String {
-    let template = match slug {
-        "opencode" => include_str!("../templates/opencode-dinyd-guard.ts"),
-        "pi" => include_str!("../templates/pi-dinyd-guard.ts"),
-        "kilo" => include_str!("../templates/kilo-dinyd-guard.ts"),
-        _ => unreachable!("json host has no template"),
-    };
+fn plugin_template(launcher: Launcher) -> String {
+    let template = include_str!("../templates/kilo-dinyd-guard.ts");
     let words = serde_json::to_string(launcher.words()).expect("launcher words serialize");
     template.replace(TEMPLATE_LAUNCHER, &format!("const DINYD = {words};"))
 }
 
-struct Preflight {
-    /// Current parsed value per JSON host, in [`HOST_SLUGS`] order.
-    values: [Option<serde_json::Value>; 3],
+/// One host's settings file as preflight read it.
+struct Setting {
+    rel: &'static str,
+    value: Option<serde_json::Value>,
+    /// The adapter an earlier release copied for this host, still present.
+    legacy: Option<&'static str>,
+    /// Why init cannot rewrite a reference host's file; an error only when
+    /// that host is selected.
+    unreadable: Option<String>,
 }
 
-/// Read every managed JSON setting before writing anything, and reject hook
-/// structures init must not rewrite: a non-object document, a non-object
-/// `hooks` table, or a non-array event value.
-fn preflight_json(root: &Path) -> Result<Preflight, Error> {
-    let claude_code = preflight_one(root, HOST_SLUGS[0])?;
-    let codex = preflight_one(root, HOST_SLUGS[1])?;
-    let cursor = preflight_one(root, HOST_SLUGS[2])?;
+struct Preflight {
+    /// Settings for every host except Kilo, keyed by slug.
+    settings: BTreeMap<&'static str, Setting>,
+    kilo: PluginState,
+}
+
+/// Read every managed setting and plugin path before writing anything.
+fn preflight(root: &Path) -> Result<Preflight, Error> {
+    let mut settings = BTreeMap::new();
+    for slug in HOST_SLUGS {
+        if slug == "kilo" {
+            continue;
+        }
+        let rel = setting_path(root, slug);
+        let (value, unreadable) = match preflight_one(root, slug, rel) {
+            Ok(value) => (value, None),
+            // OpenCode accepts comments and trailing commas, so a file init
+            // cannot rewrite is ordinary there and must not block other hosts.
+            Err(Error::Read(reason)) if package_list(slug).is_some() => (None, Some(reason)),
+            Err(e) => return Err(e),
+        };
+        let legacy = match package_list(slug) {
+            Some(packages) if plugin_state(root, packages.legacy)? == PluginState::Managed => {
+                Some(packages.legacy)
+            }
+            _ => None,
+        };
+        settings.insert(
+            slug,
+            Setting {
+                rel,
+                value,
+                legacy,
+                unreadable,
+            },
+        );
+    }
     Ok(Preflight {
-        values: [claude_code, codex, cursor],
+        settings,
+        kilo: plugin_state(root, KILO_PLUGIN)?,
     })
 }
 
-fn preflight_one(root: &Path, slug: &str) -> Result<Option<serde_json::Value>, Error> {
-    let path = root.join(host_path(slug));
-    let text = match std::fs::read_to_string(&path) {
+fn preflight_one(root: &Path, slug: &str, rel: &str) -> Result<Option<serde_json::Value>, Error> {
+    let text = match std::fs::read_to_string(root.join(rel)) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(Error::Read(format!("{}: {e}", host_path(slug)))),
+        Err(e) => return Err(Error::Read(format!("{rel}: {e}"))),
     };
     if text.trim().is_empty() {
         return Ok(Some(serde_json::Value::Object(Default::default())));
     }
     let value: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
         Error::Read(format!(
-            "{}: not plain JSON; fix or remove it before init",
-            host_path(slug)
+            "{rel}: not plain JSON; fix or remove it before init"
         ))
     })?;
-    validate_hooks(slug, &value)?;
+    match package_list(slug) {
+        Some(packages) => validate_packages(&packages, rel, &value)?,
+        None => validate_hooks(rel, &value)?,
+    }
     Ok(Some(value))
 }
 
-fn validate_hooks(slug: &str, value: &serde_json::Value) -> Result<(), Error> {
-    let rel = host_path(slug);
+/// Reject a package list init must not rewrite: a non-object document or a
+/// non-array list.
+fn validate_packages(
+    packages: &PackageList,
+    rel: &str,
+    value: &serde_json::Value,
+) -> Result<(), Error> {
+    let flawed = |what: &str| Error::Read(format!("{rel}: {what}; fix or remove it before init"));
+    let document = value
+        .as_object()
+        .ok_or_else(|| flawed("not a JSON object"))?;
+    for key in packages.keys {
+        if document.get(*key).is_some_and(|list| !list.is_array()) {
+            return Err(flawed(&format!("`{key}` is not an array")));
+        }
+    }
+    Ok(())
+}
+
+/// Reject hook structures init must not rewrite: a non-object document, a
+/// non-object `hooks` table, or a non-array event value.
+fn validate_hooks(rel: &str, value: &serde_json::Value) -> Result<(), Error> {
     let flawed = |what: &str| Error::Read(format!("{rel}: {what}; fix or remove it before init"));
     let document = value
         .as_object()
@@ -439,39 +666,13 @@ enum PluginState {
     Unmanaged,
 }
 
-struct PluginPreflight {
-    /// States for opencode, pi, and kilo, in that order.
-    states: [PluginState; 3],
-}
-
-impl PluginPreflight {
-    fn state(&self, slug: &str) -> PluginState {
-        match slug {
-            "opencode" => self.states[0],
-            "pi" => self.states[1],
-            "kilo" => self.states[2],
-            _ => unreachable!("json host has no plugin state"),
-        }
+fn plugin_state(root: &Path, rel: &str) -> Result<PluginState, Error> {
+    match std::fs::read_to_string(root.join(rel)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PluginState::Absent),
+        Err(e) => Err(Error::Read(format!("{rel}: {e}"))),
+        Ok(text) if text.contains(MANAGED_MARKER) => Ok(PluginState::Managed),
+        Ok(_) => Ok(PluginState::Unmanaged),
     }
-}
-
-fn preflight_plugins(root: &Path) -> Result<PluginPreflight, Error> {
-    let mut states = [PluginState::Absent; 3];
-    for (index, slug) in ["opencode", "pi", "kilo"].iter().enumerate() {
-        let rel = host_path(slug);
-        match std::fs::read_to_string(root.join(rel)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(Error::Read(format!("{rel}: {e}"))),
-            Ok(text) if text.contains(MANAGED_MARKER) => states[index] = PluginState::Managed,
-            Ok(_) => states[index] = PluginState::Unmanaged,
-        }
-    }
-    Ok(PluginPreflight { states })
-}
-
-fn preflight_value<'p>(preflight: &'p Preflight, slug: &str) -> Option<&'p serde_json::Value> {
-    let index = HOST_SLUGS.iter().position(|s| *s == slug).unwrap();
-    preflight.values[index].as_ref()
 }
 
 fn hook_lists(value: &serde_json::Value) -> Vec<&Vec<serde_json::Value>> {
@@ -511,10 +712,73 @@ fn entry_is_dinyd(entry: &serde_json::Value) -> bool {
 }
 
 fn has_dinyd_registration(slug: &str, value: &serde_json::Value) -> bool {
-    let _ = slug;
+    if let Some(packages) = package_list(slug) {
+        return packages
+            .keys
+            .iter()
+            .filter_map(|key| value.get(*key).and_then(|list| list.as_array()))
+            .flatten()
+            .any(|entry| is_dinyd_reference(&packages, entry));
+    }
     hook_lists(value)
         .iter()
         .any(|list| list.iter().any(entry_is_dinyd))
+}
+
+/// Merge the desired package reference into a reference host's settings.
+/// Returns the value to write, or `None` when the file should not exist.
+/// The reference keeps the position of the entry it replaces in its list.
+fn merged_reference(
+    packages: &PackageList,
+    current: Option<&serde_json::Value>,
+    reference: Option<&str>,
+) -> Option<serde_json::Value> {
+    let mut root = current
+        .cloned()
+        .unwrap_or_else(|| serde_json::Value::Object(Default::default()));
+    let map = root
+        .as_object_mut()
+        .expect("preflight validated the document");
+    let target = packages.write_key(map);
+    let slot = map
+        .get(target)
+        .and_then(|list| list.as_array())
+        .and_then(|list| {
+            list.iter()
+                .position(|entry| is_dinyd_reference(packages, entry))
+        });
+    for &key in packages.keys {
+        let emptied = map
+            .get_mut(key)
+            .is_some_and(|list| strip_references(packages, list));
+        // Prune only a list init emptied and does not refill.
+        if emptied && (key != target || reference.is_none()) {
+            map.shift_remove(key);
+        }
+    }
+    if let Some(reference) = reference {
+        let list = map
+            .entry(target)
+            .or_insert_with(|| serde_json::Value::Array(Vec::new()))
+            .as_array_mut()
+            .expect("preflight validated the package list");
+        list.insert(
+            slot.unwrap_or(list.len()),
+            serde_json::Value::from(reference),
+        );
+    }
+    if map.is_empty() { None } else { Some(root) }
+}
+
+/// Remove DinyD-owned entries from a package list; returns whether that
+/// emptied it.
+fn strip_references(packages: &PackageList, list: &mut serde_json::Value) -> bool {
+    let list = list
+        .as_array_mut()
+        .expect("preflight validated the package list");
+    let before = list.len();
+    list.retain(|entry| !is_dinyd_reference(packages, entry));
+    list.len() < before && list.is_empty()
 }
 
 /// The canonical hook entry for a selected host.
@@ -671,22 +935,41 @@ fn render_json(value: &serde_json::Value) -> String {
     text
 }
 
-/// Converge one JSON host setting; returns its report status.
-fn sync_json_host(
+/// Converge one host settings file; returns its report status.
+fn sync_setting(
     root: &Path,
     preflight: &Preflight,
     slug: &str,
     selected: bool,
-    launcher: Launcher,
+    binding: &Binding,
 ) -> Result<String, Error> {
-    let rel = host_path(slug);
-    let path = root.join(rel);
-    let current = preflight_value(preflight, slug);
-    let had_file = std::fs::symlink_metadata(&path).is_ok();
+    let setting = &preflight.settings[slug];
+    if setting.unreadable.is_some() {
+        return Ok("skipped; init cannot rewrite it".to_string());
+    }
+    let current = setting.value.as_ref();
     if !selected && !current.is_some_and(|value| has_dinyd_registration(slug, value)) {
         return Ok("unchanged".to_string());
     }
-    let merged = merged_json(slug, current, selected, launcher);
+    let merged = match package_list(slug) {
+        Some(packages) => {
+            let reference = selected.then(|| package_reference(&packages, binding));
+            merged_reference(&packages, current, reference.as_deref())
+        }
+        None => merged_json(slug, current, selected, binding.launcher),
+    };
+    write_setting(root, setting.rel, merged)
+}
+
+/// Write a merged setting, or remove the file when `merged` is `None`;
+/// returns its report status.
+fn write_setting(
+    root: &Path,
+    rel: &str,
+    merged: Option<serde_json::Value>,
+) -> Result<String, Error> {
+    let path = root.join(rel);
+    let had_file = std::fs::symlink_metadata(&path).is_ok();
     match (had_file, merged) {
         (false, None) => Ok("unchanged".to_string()),
         (true, None) => {
@@ -713,30 +996,29 @@ fn sync_json_host(
     }
 }
 
-/// Converge one plugin adapter file from preflight state; returns its report
-/// status. An unmanaged file at a DinyD path is refused in preflight, so a
+/// Converge Kilo's adapter file from preflight state; returns its report
+/// status. An unmanaged file at the DinyD path is refused in preflight, so a
 /// selected host here is always absent or managed.
 fn sync_plugin_host(
     root: &Path,
-    preflight: &PluginPreflight,
-    slug: &str,
+    state: PluginState,
     selected: bool,
     launcher: Launcher,
 ) -> Result<String, Error> {
-    let rel = host_path(slug);
+    let rel = KILO_PLUGIN;
     let path = root.join(rel);
-    match (selected, preflight.state(slug)) {
+    match (selected, state) {
         (false, PluginState::Managed) => {
             std::fs::remove_file(&path).map_err(|e| Error::Read(format!("{rel}: {e}")))?;
             Ok("removed".to_string())
         }
         (false, _) => Ok("unchanged".to_string()),
         (true, PluginState::Absent) => {
-            write_text(&path, &plugin_template(slug, launcher))?;
+            write_text(&path, &plugin_template(launcher))?;
             Ok("created".to_string())
         }
         (true, PluginState::Managed) => {
-            let template = plugin_template(slug, launcher);
+            let template = plugin_template(launcher);
             let current =
                 std::fs::read_to_string(&path).map_err(|e| Error::Read(format!("{rel}: {e}")))?;
             if current == template {

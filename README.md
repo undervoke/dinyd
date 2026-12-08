@@ -90,6 +90,13 @@ dependency pins the version instead. Run `pnpm exec dinyd init`: init removes
 `npm exec --no -- dinyd` without a `pnpm-lock.yaml`, so a clone needs only its
 dependency install. Change the version with the package manager.
 
+OpenCode and Pi load the guard from the `@undervoke/dinyd` npm package, so
+they need no `dinyd` on PATH. Init lists the package in
+`.opencode/opencode.json` (`plugin`, or `plugins` when the file already uses
+it) and `.pi/settings.json` (`packages`) at the pinned version, or as the
+installed `node_modules` copy under a `package.json` pin. The host installs a
+listed version on first start and runs no guard until that install succeeds.
+
 ```sh
 dinyd init --hosts claude-code,codex,cursor
 dinyd init --hosts none

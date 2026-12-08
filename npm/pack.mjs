@@ -87,15 +87,25 @@ for (const [target, os, cpu] of PLATFORMS) {
   optionalDependencies[name] = version;
 }
 
+const scripts = ["dinyd.js", "binary.js", "guard.js", "opencode.js", "pi.js"];
 writePackage(
   join(out, "dinyd"),
   {
     name: "@undervoke/dinyd",
     ...common,
     description: "Keeps documentation claims tied to the code they restate",
+    type: "module",
     bin: { dinyd: "dinyd.js" },
+    // OpenCode v1 and v2 load the server entry (v1 also reads `main` for a
+    // directory reference); Pi reads the `pi` manifest. The adapters find a
+    // worktree's installation through `./package.json`.
+    main: "opencode.js",
+    exports: { "./server": "./opencode.js", "./package.json": "./package.json" },
+    pi: { extensions: ["./pi.js"] },
     optionalDependencies,
   },
   ["README.md"],
 );
-copyFileSync(join(repo, "npm", "dinyd.js"), join(out, "dinyd", "dinyd.js"));
+for (const script of scripts) {
+  copyFileSync(join(repo, "npm", script), join(out, "dinyd", script));
+}

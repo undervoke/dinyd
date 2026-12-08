@@ -23,8 +23,8 @@ Lock markers follow unit-marker projection in `d1`, keeping the protection decla
 The supported hosts are <!-- dinyd-id: supported-hosts -->[Claude Code](https://code.claude.com/docs/en/hooks), [Codex Desktop](https://learn.chatgpt.com/docs/hooks), [OpenCode v1 and v2](https://opencode.ai/v2/docs/build/plugins/migrate-v1/), [Cursor Agent](https://cursor.com/docs/hooks), [Pi](https://pi.dev/docs/latest/extensions), and [current Kilo Code](https://kilo.ai/docs/automate/extending/plugins)<!-- /dinyd-id: supported-hosts -->.
 Orca uses the binding of the agent it launches.
 Adapters translate native tool calls and denials; lock policy and edit reconstruction belong to the Rust runtime.
-Plugin adapters run in the host's existing JavaScript runtime, preserving native-binary installation for the consuming project.
-OpenCode v1 >= 1.18.29 and v2 share one adapter with both `server` and `setup`, so installing both generations cannot double-run the guard. <!-- dinyd: templates/opencode-dinyd-guard.ts s1:7f89e25c4a246fb2 -->
+Plugin adapters run in the host's existing JavaScript runtime; Pi installs a versioned package reference with npm, or with its `npmCommand` setting.
+OpenCode v1 >= 1.18.29 and v2 share one adapter with both `server` and `setup`, so installing both generations cannot double-run the guard. <!-- dinyd: npm/opencode.js s1:3442c24f2f9b9b5c -->
 Cursor presents edits as full-content `Write` calls and delivers a denial's agent instruction through `user_message`; Tab edits are outside this Agent-tool boundary.
 [Installation](installation.md) owns project context and activation, including the host's trust requirements.
 

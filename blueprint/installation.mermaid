@@ -15,7 +15,7 @@ config:
 %% Behavior authority: installation.md.
 flowchart LR
   Init["init<br/><small>selected version</small>"]
-  Global@{ shape: fr-rect, label: "dinyd on PATH<br/><small>select the project's runtime</small>" }
+  Global@{ shape: fr-rect, label: "invoked dinyd<br/><small>• PATH · package manager · host-installed package<br/>• selects the project's runtime</small>" }
   Runtime@{ shape: fr-rect, label: "selected dinyd<br/><small>same binary · pinned behavior</small>" }
   Host@{ shape: fr-rect, label: "agent host" }
 
@@ -25,7 +25,7 @@ flowchart LR
   end
 
   Init -->|keep or explicitly change| Pin
-  Init -->|matching templates| Bindings
+  Init -->|matching version| Bindings
   Pin -->|read by| Global
   Bindings -->|loaded by| Host
   Host -->|guard payload · project context| Global

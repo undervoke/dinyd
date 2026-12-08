@@ -72,16 +72,15 @@ const LOCK: &str = "<!-- dinyd-lock -->\nprotected\n<!-- /dinyd-lock -->\n";
 #[test]
 fn opencode_v2_uses_the_absolute_session_directory() {
     let repo = Repo::new("unlocked plugin load location\n");
-    let binary_dir = Path::new(env!("CARGO_BIN_EXE_dinyd")).parent().unwrap();
-    let mut paths = vec![binary_dir.to_path_buf()];
-    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let package = TempDir::new().unwrap();
     let output = Command::new("node")
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/opencode-v2.mjs"
         ))
         .arg(repo.path())
-        .env("PATH", std::env::join_paths(paths).unwrap())
+        .arg(env!("CARGO_BIN_EXE_dinyd"))
+        .arg(package.path())
         .current_dir(repo.path())
         .output()
         .unwrap();

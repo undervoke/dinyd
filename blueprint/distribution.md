@@ -5,6 +5,7 @@
 Native archives and bootstrap installers support [project setup](installation.md) without a consumer build toolchain.
 The manual archive-and-checksum path remains available because stock bootstrap installers do not guarantee checksum verification on every platform.
 npm packages carry each platform's release binary ([packing](../npm/pack.mjs)), so the consumer's lockfile integrity covers the executable and no install script runs.
+The main package also carries the OpenCode and Pi adapters, which run its own platform binary, so one package version pins adapter and runtime together.
 Version-cache downloads and self-update share native acquisition with full SHA-256 verification against the release sidecar.
 A cache executable becomes visible only when complete, because several hooks can start concurrently.
 Executable replacement must support Windows, where the running executable remains in use.
