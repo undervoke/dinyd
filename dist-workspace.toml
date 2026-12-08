@@ -17,6 +17,9 @@ install-path = ["$LOCALAPPDATA/Programs/dinyd/bin", "~/.local/bin"]
 targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl", "x86_64-pc-windows-msvc"]
 # Where to host releases
 hosting = "github"
+# Create the GitHub Release after npm publish: init writes references to the
+# npm package, so the release a binary comes from must not precede it
+github-release = "announce"
 # Release runs only on tag pushes; CI covers build and test
 pr-run-mode = "skip"
 
