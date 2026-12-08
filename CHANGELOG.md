@@ -4,11 +4,13 @@ User-facing changes and upgrade notes for DinyD.
 
 For a project with `.dinyd-version`, `dinyd init --version <version>` selects the release and regenerates its selected host bindings. `dinyd update` upgrades the installed executable while preserving the project pin.
 
-## Unreleased
+## 0.8.1
 
 ### Fixed
 
 - Scripts can resolve the npm launcher again with `require.resolve("@undervoke/dinyd/dinyd.js")`; the 0.8.0 package's `exports` map hid it.
+
+[Full changes](https://github.com/undervoke/dinyd/compare/v0.8.0...v0.8.1) · [Version documentation](https://github.com/undervoke/dinyd/blob/v0.8.1/README.md)
 
 ## 0.8.0
 
