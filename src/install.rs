@@ -100,8 +100,6 @@ pub fn init(version: Option<&str>, hosts: Option<&str>) -> Result<(), Error> {
     let cwd = std::env::current_dir().map_err(|e| Error::Read(e.to_string()))?;
     let root = crate::runtime::project_root(&cwd)?;
 
-    let running = env!("CARGO_PKG_VERSION");
-    let pin_path = root.join(PIN_FILE);
     let launcher = launcher(&root)?;
     let npm = launcher != Launcher::Path;
     let pinned = if npm {
@@ -109,15 +107,7 @@ pub fn init(version: Option<&str>, hosts: Option<&str>) -> Result<(), Error> {
     } else {
         crate::runtime::read_pin(&root)?.map(|version| version.to_string())
     };
-    let selected = match version {
-        Some(exact) if exact == running => running.to_string(),
-        Some(exact) => {
-            return Err(Error::Usage(format!(
-                "init --version {exact} reached runtime {running}; the dispatcher must delegate to the selected version before init runs"
-            )));
-        }
-        None => pinned.clone().unwrap_or_else(|| running.to_string()),
-    };
+    let selected = select_version(version, pinned.as_deref())?;
 
     // Preflight before any selection default or write: the selected runtime
     // must be cached, every managed JSON setting must parse as plain JSON
@@ -145,29 +135,7 @@ pub fn init(version: Option<&str>, hosts: Option<&str>) -> Result<(), Error> {
         )?;
     }
 
-    // An explicit selection that matches the pin, and ordinary setup with an
-    // existing pin, both leave the file alone: a fresh clone must not acquire
-    // an unrelated version change. (Production dispatch already delegated to
-    // the pin, so the running version equals it.) Under a package.json pin a
-    // leftover file would make dispatch select another runtime, so it goes.
-    let pin_status = if npm {
-        match std::fs::remove_file(&pin_path) {
-            Ok(()) => "removed; package.json pins the version".to_string(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                "unused; package.json pins the version".to_string()
-            }
-            Err(e) => return Err(Error::Read(format!("{PIN_FILE}: {e}"))),
-        }
-    } else if pinned.as_deref() == Some(selected.as_str()) {
-        format!("unchanged {selected}")
-    } else {
-        write_text(&pin_path, &format!("{selected}\n"))?;
-        if pinned.is_none() {
-            format!("created {selected}")
-        } else {
-            format!("updated {selected}")
-        }
-    };
+    let pin_status = converge_pin(&root, npm, pinned.as_deref(), &selected)?;
 
     let mut report: Vec<(String, String, String)> = Vec::new();
     report.push(("pin".to_string(), PIN_FILE.to_string(), pin_status));
@@ -198,6 +166,53 @@ pub fn init(version: Option<&str>, hosts: Option<&str>) -> Result<(), Error> {
         println!("Codex: trust the project hooks in /hooks before they run.");
     }
     Ok(())
+}
+
+/// The version init sets up: the exact `--version` the dispatcher already
+/// delegated to, else the existing pin, else the running version.
+fn select_version(version: Option<&str>, pinned: Option<&str>) -> Result<String, Error> {
+    let running = env!("CARGO_PKG_VERSION");
+    match version {
+        Some(exact) if exact == running => Ok(running.to_string()),
+        Some(exact) => Err(Error::Usage(format!(
+            "init --version {exact} reached runtime {running}; the dispatcher must delegate to the selected version before init runs"
+        ))),
+        None => Ok(pinned.unwrap_or(running).to_string()),
+    }
+}
+
+/// Converge `.dinyd-version`; returns its report status.
+///
+/// An explicit selection that matches the pin, and ordinary setup with an
+/// existing pin, both leave the file alone: a fresh clone must not acquire
+/// an unrelated version change. (Production dispatch already delegated to
+/// the pin, so the running version equals it.) Under a package.json pin a
+/// leftover file would make dispatch select another runtime, so it goes.
+fn converge_pin(
+    root: &Path,
+    npm: bool,
+    pinned: Option<&str>,
+    selected: &str,
+) -> Result<String, Error> {
+    let pin_path = root.join(PIN_FILE);
+    if npm {
+        return match std::fs::remove_file(&pin_path) {
+            Ok(()) => Ok("removed; package.json pins the version".to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok("unused; package.json pins the version".to_string())
+            }
+            Err(e) => Err(Error::Read(format!("{PIN_FILE}: {e}"))),
+        };
+    }
+    if pinned == Some(selected) {
+        return Ok(format!("unchanged {selected}"));
+    }
+    write_text(&pin_path, &format!("{selected}\n"))?;
+    Ok(if pinned.is_none() {
+        format!("created {selected}")
+    } else {
+        format!("updated {selected}")
+    })
 }
 
 fn interactive() -> bool {
