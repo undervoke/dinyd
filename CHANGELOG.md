@@ -4,7 +4,7 @@ User-facing changes and upgrade notes for DinyD.
 
 For a project with `.dinyd-version`, `dinyd init --version <version>` selects the release and regenerates its selected host bindings. `dinyd update` upgrades the installed executable while preserving the project pin.
 
-## Unreleased
+## 0.8.0
 
 ### Changed
 
@@ -14,6 +14,8 @@ For a project with `.dinyd-version`, `dinyd init --version <version>` selects th
 
 - Re-run init after upgrading: it replaces `.opencode/plugins/dinyd-guard.ts` and `.pi/extensions/dinyd-guard.ts` with the package reference. Each host installs the package on first start and runs no guard until that install succeeds.
 - Init edits `.opencode/opencode.json`, or `.opencode/opencode.jsonc` when only that exists, and refuses one that is not plain JSON while OpenCode is selected.
+
+[Full changes](https://github.com/undervoke/dinyd/compare/v0.7.1...v0.8.0) · [Version documentation](https://github.com/undervoke/dinyd/blob/v0.8.0/README.md)
 
 ## 0.7.1
 
