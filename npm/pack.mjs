@@ -98,9 +98,14 @@ writePackage(
     bin: { dinyd: "dinyd.js" },
     // OpenCode v1 and v2 load the server entry (v1 also reads `main` for a
     // directory reference); Pi reads the `pi` manifest. The adapters find a
-    // worktree's installation through `./package.json`.
+    // worktree's installation through `./package.json`. Scripts run the
+    // launcher by resolving `./dinyd.js`.
     main: "opencode.js",
-    exports: { "./server": "./opencode.js", "./package.json": "./package.json" },
+    exports: {
+      "./server": "./opencode.js",
+      "./package.json": "./package.json",
+      "./dinyd.js": "./dinyd.js",
+    },
     pi: { extensions: ["./pi.js"] },
     optionalDependencies,
   },
